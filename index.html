@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Classroom Timetable Generator</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px system-ui,sans-serif;background:#f4f4f4;color:#222}
+.top{padding:14px 16px 10px;border-bottom:1px solid #c8c8c8}
+.title{font-size:20px;font-weight:bold}.subtitle{color:#666}
+.layout{display:flex;min-height:calc(100vh - 62px)}
+.menu{width:210px;padding:12px;background:#eee;display:flex;flex-direction:column;gap:6px}
+.menu button{text-align:left;padding:8px 12px;border:1px solid #ccc;border-radius:4px;background:#fafafa;cursor:pointer;font:inherit}
+.menu button.active{background:#1f5fbf;color:#fff;border-color:#1f5fbf}
+.content{flex:1;padding:16px;overflow-x:auto}
+h2{font-size:16px;margin:0 0 12px}
+.form{display:grid;grid-template-columns:max-content 220px;gap:10px 12px;align-items:center;margin-bottom:12px}
+input,select,button.btn{font:inherit;padding:5px 8px}
+button.btn{padding:6px 14px;margin-right:8px;cursor:pointer}
+.msg{margin-top:12px;padding:6px 10px;border-radius:4px;display:inline-block}
+.ok{background:#d9f2dd}.warn{background:#fff1c2}.err{background:#f8d7d4}
+table.list{border-collapse:collapse;min-width:420px}
+table.list th,table.list td{border:1px solid #ccc;padding:6px 12px;text-align:left}
+table.list th{background:#e4e4e4}
+table.grid{border-collapse:separate;border-spacing:2px}
+.grid th{background:#e4e4e4;padding:6px;min-width:50px}
+.grid td{border:1px solid #c8c8c8;padding:6px;min-width:95px;height:46px;text-align:center}
+.lab{background:#fde6c3}.lec{background:#d8e8fb}.empty{color:#999}
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:12px}
+.popup{background:#f4f4f4;border-radius:6px;padding:16px;max-width:900px;max-height:92vh;overflow:auto;display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+.hidden{display:none}
+@media(max-width:700px){.layout{flex-direction:column}.menu{width:auto;flex-direction:row;flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<div class="top"><div class="title">Classroom Timetable Generator</div>
+<div class="subtitle">Labs are placed first, then lectures. A circular list of days rotates the start day.</div></div>
+<div class="layout"><div class="menu" id="menu"></div><div class="content" id="content"></div></div>
+<div class="overlay hidden" id="overlay"><div class="popup" id="popup"></div></div>
+
+<script>
+const DAY_NAMES = ["Mon","Tue","Wed","Thu","Fri"];
+const ITEMS = ["Add Subject","Display Subjects","Delete Subject","Generate Timetable","Display Timetable","Exit"];
+let log = [];            // successful commands, sent with every request
+let generated = false;
+const $ = id => document.getElementById(id);
+
+async function call(path, data = {}) {
+  const res = await fetch("/api/" + path, {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({...data, log})
+  });
+  const j = await res.json();
+  if (j.error) throw new Error(j.error);
+  return j;
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const setMsg = (el, text, cls) => { el.textContent = text; el.className = "msg " + cls; };
+const errMsg = (el, e) => setMsg(el, "Backend error: " + e.message, "err");
+
+// menu
+ITEMS.forEach((t, i) => {
+  const b = document.createElement("button");
+  b.textContent = (i + 1) + ". " + t;
+  b.onclick = () => select(i);
+  $("menu").appendChild(b);
+});
+
+function select(i) {
+  [...$("menu").children].forEach((b, k) => b.classList.toggle("active", k === i));
+  if (i === 5) { log = []; generated = false; $("content").innerHTML = "<h2>Exit</h2><div class='msg ok'>Session cleared. Pick any menu item to start again.</div>"; return; }
+  [addPanel, listPanel, deletePanel, generatePanel, timetablePanel][i]();
+}
+
+// 1. Add Subject
+function addPanel() {
+  $("content").innerHTML = `<h2>Add Subject</h2>
+  <div class="form">
+    <label>Section</label><select id="sec"><option value="1">Section 1 (A)</option><option value="2">Section 2 (B)</option></select>
+    <label>Subject</label><input id="name" placeholder="e.g. Maths">
+    <label>Teacher</label><input id="teacher" placeholder="e.g. Sharma">
+    <label>Type</label><select id="type"><option value="0">Lecture</option><option value="1">Lab</option></select>
+    <label id="perLabel">Lectures per week</label><input id="per" type="number" min="1" max="5" value="4">
+  </div>
+  <button class="btn" id="add">Add</button><button class="btn" id="sample">Load sample data</button>
+  <div id="status"></div>`;
+  $("type").onchange = () => $("perLabel").textContent = $("type").value === "1" ? "Lab blocks per week (2 periods each)" : "Lectures per week";
+  $("add").onclick = async () => {
+    try {
+      const r = await call("add", {section: +$("sec").value, name: $("name").value.trim(),
+        teacher: $("teacher").value.trim(), lab: $("type").value === "1", perWeek: +$("per").value});
+      if (r.ok) { log.push(r.cmd); $("name").value = ""; $("teacher").value = ""; }
+      setMsg($("status"), r.message, r.ok ? "ok" : "err");
+    } catch (e) { errMsg($("status"), e); }
+  };
+  $("sample").onclick = async () => {
+    try {
+      log = []; generated = false;
+      for (const s of [[1,"Maths","Sharma",false,4],[1,"DSLab","Rao",true,2],[2,"Chem","Sharma",false,4]]) {
+        const r = await call("add", {section:s[0], name:s[1], teacher:s[2], lab:s[3], perWeek:s[4]});
+        if (r.ok) log.push(r.cmd);
+      }
+      setMsg($("status"), "Sample data loaded (3 subjects).", "ok");
+    } catch (e) { errMsg($("status"), e); }
+  };
+}
+
+// 2. Display Subjects
+async function listPanel() {
+  try {
+    const {rows} = await call("subjects");
+    $("content").innerHTML = "<h2>Display Subjects</h2>" + (rows.length
+      ? `<table class="list"><tr><th>Section</th><th>Subject</th><th>Teacher</th><th>Type</th><th>Per week</th></tr>${
+          rows.map(r => "<tr>" + r.map(c => `<td>${esc(c)}</td>`).join("") + "</tr>").join("")}</table>`
+      : "<div>No subjects added!</div>");
+  } catch (e) { $("content").innerHTML = "<h2>Display Subjects</h2><div id='s'></div>"; errMsg($("s"), e); }
+}
+
+// 3. Delete Subject
+async function deletePanel(message, ok) {
+  try {
+    const {rows} = await call("subjects");
+    $("content").innerHTML = `<h2>Delete Subject</h2>` + (rows.length
+      ? `<select id="choice">${rows.map((r, i) => `<option value="${i}">${esc(r[0])} - ${esc(r[1])} (${esc(r[2])})</option>`).join("")}</select>
+         <button class="btn" id="del">Delete selected</button>` : "<div>No subjects added!</div>") + `<div id="status"></div>`;
+    if (message) setMsg($("status"), message, ok ? "ok" : "err");
+    if (rows.length) $("del").onclick = async () => {
+      const r = rows[+$("choice").value];
+      try {
+        const res = await call("delete", {section: r[0] === "A" ? 1 : 2, name: r[1]});
+        if (res.ok) { log.push(res.cmd); generated = false; }
+        deletePanel(res.message, res.ok);
+      } catch (e) { errMsg($("status"), e); }
+    };
+  } catch (e) { $("content").innerHTML = "<h2>Delete Subject</h2><div id='s'></div>"; errMsg($("s"), e); }
+}
+
+// 4. Generate Timetable
+function generatePanel() {
+  $("content").innerHTML = `<h2>Generate Timetable</h2>
+    <p>Labs are placed first, then lectures. A warning is shown for anything that cannot be fitted.</p>
+    <button class="btn" id="go">Generate Timetable</button><div id="status"></div>`;
+  $("go").onclick = async () => {
+    try {
+      const g = await call("generate");
+      if (!g.ok) return setMsg($("status"), g.message, "err");
+      log.push(g.cmd); generated = true;
+      setMsg($("status"), g.warnings.length ? "Timetable generated with warnings. The result window has opened."
+        : "Timetable generated. The result window has opened.", g.warnings.length ? "warn" : "ok");
+      openResult(g);
+    } catch (e) { errMsg($("status"), e); }
+  };
+}
+
+function gridHtml(grid) {
+  let h = "<table class='grid'><tr><th></th>" + [1,2,3,4,5,6].map(p => `<th>P${p}</th>`).join("") + "</tr>";
+  grid.forEach((row, d) => {
+    h += `<tr><th>${DAY_NAMES[d]}</th>` + row.map(c => c.subject
+      ? `<td class="${c.lab ? "lab" : "lec"}">${esc(c.subject)}<br>${esc(c.teacher)}</td>`
+      : `<td class="empty">-</td>`).join("") + "</tr>";
+  });
+  return h + "</table>";
+}
+
+async function openResult(g) {
+  try {
+    const [a, b] = [(await call("timetable", {section: 1})).grid, (await call("timetable", {section: 2})).grid];
+    let clashes = 0;
+    a.forEach((row, d) => row.forEach((c, p) => { if (c.teacher && c.teacher === b[d][p].teacher) clashes++; }));
+    $("popup").innerHTML =
+      `<div class="msg ${g.warnings.length ? "warn" : "ok"}">${g.warnings.length ? "Generated with warnings." : "Generated with no warnings."}</div>` +
+      g.warnings.map(w => `<div class="msg warn">${esc(w)}</div>`).join("") +
+      `<h2>Section A</h2>${gridHtml(a)}<h2>Section B</h2>${gridHtml(b)}` +
+      `<div class="msg ${clashes ? "warn" : "ok"}">${clashes ? `Teacher clash check: ${clashes} clash(es) found.`
+        : "Teacher clash check: no teacher is in both sections at the same period."}</div>
+       <button class="btn" onclick="$('overlay').classList.add('hidden')">Close</button>`;
+    $("overlay").classList.remove("hidden");
+  } catch (e) { errMsg($("status"), e); }
+}
+
+// 5. Display Timetable
+function timetablePanel() {
+  if (!generated) { $("content").innerHTML = "<h2>Display Timetable</h2><div class='msg warn'>Generate the timetable first.</div>"; return; }
+  $("content").innerHTML = `<h2>Display Timetable</h2>Section: <select id="sec"><option value="1">Section 1 (A)</option><option value="2">Section 2 (B)</option></select><div id="holder" style="margin-top:12px"></div>`;
+  const render = async () => {
+    try { $("holder").innerHTML = gridHtml((await call("timetable", {section: +$("sec").value})).grid); }
+    catch (e) { $("holder").innerHTML = ""; const d = document.createElement("div"); $("holder").appendChild(d); errMsg(d, e); }
+  };
+  $("sec").onchange = render; render();
+}
+
+select(0);
+</script>
+</body>
+</html>
