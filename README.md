@@ -1,3 +1,4 @@
+live demo: https://time-table-generator-iotk.onrender.com
 Creating a weekly timetable for multiple sections manually is time-consuming and can
 lead to teacher clashes, period conflicts, and improper scheduling of lectures and labs.
 The project aims to develop a menu-driven C program using linked lists to manage
